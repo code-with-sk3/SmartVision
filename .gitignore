@@ -35,3 +35,7 @@ uploads/
 # Operating system files
 .DS_Store
 Thumbs.db
+
+# Personal biometric data
+dataset/*
+!dataset/.gitkeep
