@@ -1,20 +1,21 @@
 
 import cv2
-import json
 import numpy as np
+import sys
 
 from pathlib import Path
-from datetime import datetime, timezone
 from insightface.app import FaceAnalysis
 
-
-# Project paths
+# Project root
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
-DATA_DIR = PROJECT_ROOT / "dataset"
-DATA_FILE = DATA_DIR / "face_embeddings.json"
 
-DATA_DIR.mkdir(parents=True, exist_ok=True)
+# Allow importing backend services
+sys.path.insert(0, str(PROJECT_ROOT))
 
+from backend.app.services.student_service import (
+    register_student,
+    student_exists
+)
 
 # Get student details
 student_id = input("Enter Student ID: ").strip()
@@ -24,17 +25,10 @@ if not student_id or not student_name:
     print("Error: Student ID and name are required.")
     raise SystemExit
 
-# Load existing registrations
-if DATA_FILE.exists():
-    with open(DATA_FILE, "r", encoding="utf-8") as file:
-        students = json.load(file)
-else:
-    students = {}
-
-if student_id in students:
-    print("This Student ID is already registered.")
+# Check whether student already exists
+if student_exists(student_id):
+    print("This Student ID is already registered in MongoDB.")
     raise SystemExit
-
 
 # Initialize InsightFace
 print("Loading InsightFace model...")
@@ -48,115 +42,124 @@ app.prepare(ctx_id=-1, det_size=(640, 640))
 
 print("Model loaded successfully!")
 
-
 # Open webcam
 camera = cv2.VideoCapture(0)
 
 if not camera.isOpened():
     print("Error: Could not access webcam.")
+    camera.release()
     raise SystemExit
-
 
 embeddings = []
 required_samples = 5
+registration_completed = False
 
 print("\nFace Registration Started!")
 print("Look at the camera.")
 print("Press S to capture a face sample.")
 print("Press Q to cancel registration.")
 
-while True:
-    success, frame = camera.read()
+try:
+    while True:
+        success, frame = camera.read()
 
-    if not success:
-        print("Could not read webcam frame.")
-        break
+        if not success:
+            print("Could not read webcam frame.")
+            break
 
-    faces = app.get(frame)
+        faces = app.get(frame)
 
-    for face in faces:
-        x1, y1, x2, y2 = map(int, face.bbox)
+        for face in faces:
+            x1, y1, x2, y2 = map(int, face.bbox)
 
-        cv2.rectangle(
+            cv2.rectangle(
+                frame,
+                (x1, y1),
+                (x2, y2),
+                (0, 255, 0),
+                2
+            )
+
+        message = f"Samples: {len(embeddings)}/{required_samples}"
+
+        cv2.putText(
             frame,
-            (x1, y1),
-            (x2, y2),
+            message,
+            (20, 40),
+            cv2.FONT_HERSHEY_SIMPLEX,
+            0.8,
             (0, 255, 0),
             2
         )
 
-    message = f"Samples: {len(embeddings)}/{required_samples}"
+        cv2.imshow("SmartVision - Student Registration", frame)
 
-    cv2.putText(
-        frame,
-        message,
-        (20, 40),
-        cv2.FONT_HERSHEY_SIMPLEX,
-        0.8,
-        (0, 255, 0),
-        2
-    )
+        key = cv2.waitKey(1)
 
-    cv2.imshow("SmartVision - Student Registration", frame)
+        if key != -1:
+            key = chr(key & 0xFF).lower()
 
-    key = cv2.waitKey(1)
+            if key == "s":
+                if len(faces) != 1:
+                    print("Please ensure exactly one face is visible.")
+                    continue
 
-    if key != -1:
-        key = chr(key & 0xFF).lower()
+                face = faces[0]
 
-        if key == "s":
-            if len(faces) != 1:
-                print("Please ensure exactly one face is visible.")
-                continue
+                if float(face.det_score) < 0.6:
+                    print("Face detection confidence is low. Try again.")
+                    continue
 
-            face = faces[0]
+                embedding = face.normed_embedding
+                embeddings.append(embedding.astype(np.float32))
 
-            if float(face.det_score) < 0.6:
-                print("Face detection confidence is low. Try again.")
-                continue
+                print(
+                    f"Sample {len(embeddings)}/{required_samples} captured."
+                )
 
-            embedding = face.normed_embedding
+            elif key == "q":
+                print("Registration cancelled.")
+                break
 
-            embeddings.append(embedding.astype(float).tolist())
+        if len(embeddings) == required_samples:
 
-            print(
-                f"Sample {len(embeddings)}/{required_samples} captured."
+            # Calculate average embedding
+            average_embedding = np.mean(
+                np.array(embeddings),
+                axis=0
             )
 
-        elif key == "q":
-            print("Registration cancelled.")
+            # Normalize the final embedding
+            norm = np.linalg.norm(average_embedding)
+
+            if norm == 0:
+                print("Error: Invalid face embedding.")
+                break
+
+            average_embedding = average_embedding / norm
+
+            # Save student directly in MongoDB
+            result = register_student(
+                student_id,
+                student_name,
+                average_embedding
+            )
+
+            if result["success"]:
+                print("\nStudent registered successfully!")
+                print("Student ID:", student_id)
+                print("Student Name:", student_name)
+                print("Face samples:", len(embeddings))
+                print("Storage: MongoDB")
+                registration_completed = True
+            else:
+                print("\nRegistration failed:", result["message"])
+
             break
 
-    if len(embeddings) == required_samples:
-        # Average the five embeddings
-        average_embedding = np.mean(
-            np.array(embeddings),
-            axis=0
-        )
+finally:
+    camera.release()
+    cv2.destroyAllWindows()
 
-        # Normalize the final embedding
-        average_embedding = (
-            average_embedding / np.linalg.norm(average_embedding)
-        )
-
-        # Save student information
-        students[student_id] = {
-            "student_name": student_name,
-            "embedding": average_embedding.tolist(),
-            "registered_at": datetime.now(timezone.utc).isoformat()
-        }
-
-        with open(DATA_FILE, "w", encoding="utf-8") as file:
-            json.dump(students, file, indent=4)
-
-        print("\nStudent registered successfully!")
-        print("Student ID:", student_id)
-        print("Student Name:", student_name)
-        print("Face samples:", len(embeddings))
-        print("Saved location:", DATA_FILE)
-
-        break
-
-
-camera.release()
-cv2.destroyAllWindows()
+if not registration_completed:
+    print("Registration was not completed.")
