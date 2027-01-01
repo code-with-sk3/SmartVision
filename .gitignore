@@ -36,6 +36,10 @@ uploads/
 .DS_Store
 Thumbs.db
 
-# Personal biometric data
-dataset/*
-!dataset/.gitkeep
+# Node.js
+node_modules/
+frontend/node_modules/
+frontend/dist/
+
+# Build and test cache
+.pytest_cache/
